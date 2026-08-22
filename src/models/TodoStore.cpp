@@ -121,6 +121,26 @@ int extractIntField(const std::string& object, const std::string& key) {
     return std::stoi(object.substr(numStart, numEnd - numStart));
 }
 
+bool extractBoolField(const std::string& object, const std::string& key) {
+    std::string needle = "\"" + key + "\"";
+    size_t keyPos = object.find(needle);
+    if (keyPos == std::string::npos) {
+        return false;
+    }
+
+    size_t colonPos = object.find(':', keyPos + needle.size());
+    if (colonPos == std::string::npos) {
+        return false;
+    }
+
+    size_t valueStart = colonPos + 1;
+    while (valueStart < object.size() && std::isspace(static_cast<unsigned char>(object[valueStart]))) {
+        valueStart++;
+    }
+
+    return object.compare(valueStart, 4, "true") == 0;
+}
+
 std::string escapeString(const std::string& value) {
     std::string escaped;
     for (char c : value) {
@@ -143,6 +163,7 @@ std::vector<Todo> loadTodos(const std::string& filePath) {
         todo.id = extractIntField(object, "id");
         todo.title = extractStringField(object, "title");
         todo.notes = extractStringField(object, "notes");
+        todo.done = extractBoolField(object, "done");
         todos.push_back(todo);
     }
 
@@ -157,7 +178,8 @@ void saveTodos(const std::string& filePath, const std::vector<Todo>& todos) {
         const Todo& todo = todos[i];
         file << "  {\"id\": " << todo.id
              << ", \"title\": \"" << escapeString(todo.title)
-             << "\", \"notes\": \"" << escapeString(todo.notes) << "\"}";
+             << "\", \"notes\": \"" << escapeString(todo.notes)
+             << "\", \"done\": " << (todo.done ? "true" : "false") << "}";
         if (i + 1 < todos.size()) {
             file << ",";
         }
