@@ -1,5 +1,6 @@
 #include "TodoController.h"
 
+#include <algorithm>
 #include <iostream>
 
 #include "../models/Todo.h"
@@ -35,19 +36,28 @@ Todo promptForNewTodo(int id) {
 
 void runTodoApp(const std::string& filePath) {
     std::vector<Todo> todos = loadTodos(filePath);
-    displayTodos(todos);
+    int selectedIndex = 0;
 
     while (true) {
-        std::cout << "\n[a]dd a todo, [q]uit: ";
-        std::string choice;
-        if (!std::getline(std::cin, choice) || choice == "q" || choice == "Q") {
+        clearScreen();
+        displayTodos(todos, todos.empty() ? -1 : selectedIndex);
+        std::cout << "\nj/k move  o add  q quit" << std::endl;
+
+        char key = 0;
+        if (!std::cin.get(key) || key == 'q') {
             break;
         }
 
-        if (choice == "a" || choice == "A") {
+        if (key == 'j' && !todos.empty()) {
+            selectedIndex = std::min(selectedIndex + 1, static_cast<int>(todos.size()) - 1);
+        } else if (key == 'k' && !todos.empty()) {
+            selectedIndex = std::max(selectedIndex - 1, 0);
+        } else if (key == 'o') {
+            disableRawMode();
             todos.push_back(promptForNewTodo(nextId(todos)));
             saveTodos(filePath, todos);
-            displayTodos(todos);
+            selectedIndex = static_cast<int>(todos.size()) - 1;
+            enableRawMode();
         }
     }
 }

@@ -20,7 +20,9 @@ int main() {
     std::string dataFilePath = resolveDataFilePath();
 
     enterFullScreenMode();
+    enableRawMode();
     runTodoApp(dataFilePath);
+    disableRawMode();
     exitFullScreenMode();
     return 0;
 }
