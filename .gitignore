@@ -70,3 +70,6 @@ Testing/
 
 #markdown
 *.md
+
+# user todo data
+data/todos.json

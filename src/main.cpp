@@ -1,8 +1,6 @@
-#include "models/TodoStore.h"
-#include "views/TodoView.h"
+#include "controllers/TodoController.h"
 
 int main() {
-    auto todos = loadTodos("data/todos.json");
-    displayTodos(todos);
+    runTodoApp("data/todos.json");
     return 0;
 }

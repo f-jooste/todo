@@ -121,6 +121,17 @@ int extractIntField(const std::string& object, const std::string& key) {
     return std::stoi(object.substr(numStart, numEnd - numStart));
 }
 
+std::string escapeString(const std::string& value) {
+    std::string escaped;
+    for (char c : value) {
+        if (c == '"' || c == '\\') {
+            escaped += '\\';
+        }
+        escaped += c;
+    }
+    return escaped;
+}
+
 }  // namespace
 
 std::vector<Todo> loadTodos(const std::string& filePath) {
@@ -136,4 +147,21 @@ std::vector<Todo> loadTodos(const std::string& filePath) {
     }
 
     return todos;
+}
+
+void saveTodos(const std::string& filePath, const std::vector<Todo>& todos) {
+    std::ofstream file(filePath);
+
+    file << "[\n";
+    for (size_t i = 0; i < todos.size(); ++i) {
+        const Todo& todo = todos[i];
+        file << "  {\"id\": " << todo.id
+             << ", \"title\": \"" << escapeString(todo.title)
+             << "\", \"notes\": \"" << escapeString(todo.notes) << "\"}";
+        if (i + 1 < todos.size()) {
+            file << ",";
+        }
+        file << "\n";
+    }
+    file << "]\n";
 }
