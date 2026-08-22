@@ -16,3 +16,11 @@ void displayTodos(const std::vector<Todo>& todos) {
         std::cout << std::endl;
     }
 }
+
+void enterFullScreenMode() {
+    std::cout << "\033[?1049h\033[2J\033[H";
+}
+
+void exitFullScreenMode() {
+    std::cout << "\033[?1049l";
+}
