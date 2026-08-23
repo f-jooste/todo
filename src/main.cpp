@@ -7,21 +7,23 @@
 
 namespace {
 
-std::string resolveDataFilePath() {
+std::filesystem::path resolveDataDir() {
     const char* home = std::getenv("HOME");
     std::filesystem::path dir = std::filesystem::path(home ? home : ".") / ".local" / "share" / "todo";
     std::filesystem::create_directories(dir);
-    return (dir / "todos.json").string();
+    return dir;
 }
 
 }  // namespace
 
 int main() {
-    std::string dataFilePath = resolveDataFilePath();
+    std::filesystem::path dataDir = resolveDataDir();
+    std::string todosFilePath = (dataDir / "todos.json").string();
+    std::string historyFilePath = (dataDir / "history.json").string();
 
     enterFullScreenMode();
     enableRawMode();
-    runTodoApp(dataFilePath);
+    runTodoApp(todosFilePath, historyFilePath);
     disableRawMode();
     exitFullScreenMode();
     return 0;

@@ -62,20 +62,23 @@ std::vector<int> visibleIndices(const std::vector<Todo>& todos) {
     return indices;
 }
 
-void recordUndoPoint(std::vector<std::vector<Todo>>& undoStack,
+void recordUndoPoint(const std::string& historyFilePath,
+                      std::vector<std::vector<Todo>>& undoStack,
                       std::vector<std::vector<Todo>>& redoStack,
                       const std::vector<Todo>& todos) {
     undoStack.push_back(todos);
     redoStack.clear();
+    saveHistory(historyFilePath, {undoStack, redoStack});
 }
 
 }  // namespace
 
-void runTodoApp(const std::string& filePath) {
-    std::vector<Todo> todos = loadTodos(filePath);
+void runTodoApp(const std::string& todosFilePath, const std::string& historyFilePath) {
+    std::vector<Todo> todos = loadTodos(todosFilePath);
     int selectedIndex = 0;
-    std::vector<std::vector<Todo>> undoStack;
-    std::vector<std::vector<Todo>> redoStack;
+    TodoHistory history = loadHistory(historyFilePath);
+    std::vector<std::vector<Todo>> undoStack = history.undoStack;
+    std::vector<std::vector<Todo>> redoStack = history.redoStack;
 
     while (true) {
         std::vector<int> visible = visibleIndices(todos);
@@ -93,8 +96,7 @@ void runTodoApp(const std::string& filePath) {
 
         clearScreen();
         displayTodos(visibleTodos, visibleTodos.empty() ? -1 : selectedIndex);
-        std::cout << "\nj/k move  gg top  G bottom  o/O add  i/a edit  d done  u undo  ^R redo  q quit"
-                   << std::endl;
+        std::cout << "\n\033[3m\033[2mtype :help to see list of commands\033[0m" << std::endl;
 
         char key = 0;
         if (!std::cin.get(key) || key == 'q') {
@@ -113,30 +115,41 @@ void runTodoApp(const std::string& filePath) {
                 selectedIndex = 0;
             }
         } else if (key == 'd' && !visible.empty()) {
-            recordUndoPoint(undoStack, redoStack, todos);
+            recordUndoPoint(historyFilePath, undoStack, redoStack, todos);
             todos[visible[selectedIndex]].done = true;
-            saveTodos(filePath, todos);
+            saveTodos(todosFilePath, todos);
         } else if ((key == 'i' || key == 'a') && !visible.empty()) {
-            recordUndoPoint(undoStack, redoStack, todos);
+            recordUndoPoint(historyFilePath, undoStack, redoStack, todos);
 
             disableRawMode();
             todos[visible[selectedIndex]] = promptForEditedTodo(todos[visible[selectedIndex]]);
-            saveTodos(filePath, todos);
+            saveTodos(todosFilePath, todos);
             enableRawMode();
         } else if (key == 'u') {
             if (!undoStack.empty()) {
                 redoStack.push_back(todos);
                 todos = undoStack.back();
                 undoStack.pop_back();
-                saveTodos(filePath, todos);
+                saveTodos(todosFilePath, todos);
+                saveHistory(historyFilePath, {undoStack, redoStack});
             }
         } else if (key == 18) {  // Ctrl-R
             if (!redoStack.empty()) {
                 undoStack.push_back(todos);
                 todos = redoStack.back();
                 redoStack.pop_back();
-                saveTodos(filePath, todos);
+                saveTodos(todosFilePath, todos);
+                saveHistory(historyFilePath, {undoStack, redoStack});
             }
+        } else if (key == ':') {
+            disableRawMode();
+            std::cout << ":";
+            std::string command;
+            std::getline(std::cin, command);
+            if (command == "help" || command == "h") {
+                showHelp();
+            }
+            enableRawMode();
         } else if (key == 'o' || key == 'O') {
             int insertPos;
             if (visible.empty()) {
@@ -147,12 +160,12 @@ void runTodoApp(const std::string& filePath) {
                 insertPos = visible[selectedIndex];
             }
 
-            recordUndoPoint(undoStack, redoStack, todos);
+            recordUndoPoint(historyFilePath, undoStack, redoStack, todos);
 
             disableRawMode();
             Todo todo = promptForNewTodo(nextId(todos));
             todos.insert(todos.begin() + insertPos, todo);
-            saveTodos(filePath, todos);
+            saveTodos(todosFilePath, todos);
             enableRawMode();
 
             std::vector<int> updatedVisible = visibleIndices(todos);

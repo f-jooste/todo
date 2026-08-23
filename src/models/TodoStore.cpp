@@ -16,17 +16,19 @@ std::string readFile(const std::string& filePath) {
     return buffer.str();
 }
 
-// Splits a JSON array of flat objects into the raw text of each {...} object,
-// skipping over braces that appear inside string literals.
-std::vector<std::string> splitObjects(const std::string& json) {
-    std::vector<std::string> objects;
+// Splits text into the raw text of each top-level {open...close} chunk,
+// skipping over delimiters that appear inside string literals. Used both to
+// split a JSON array of flat objects ('{', '}') and a JSON array of nested
+// arrays ('[', ']').
+std::vector<std::string> splitBalanced(const std::string& text, char open, char close) {
+    std::vector<std::string> chunks;
     int depth = 0;
     bool inString = false;
     bool escaped = false;
-    size_t objectStart = 0;
+    size_t chunkStart = 0;
 
-    for (size_t i = 0; i < json.size(); ++i) {
-        char c = json[i];
+    for (size_t i = 0; i < text.size(); ++i) {
+        char c = text[i];
 
         if (inString) {
             if (escaped) {
@@ -41,20 +43,24 @@ std::vector<std::string> splitObjects(const std::string& json) {
 
         if (c == '"') {
             inString = true;
-        } else if (c == '{') {
+        } else if (c == open) {
             if (depth == 0) {
-                objectStart = i;
+                chunkStart = i;
             }
             depth++;
-        } else if (c == '}') {
+        } else if (c == close) {
             depth--;
             if (depth == 0) {
-                objects.push_back(json.substr(objectStart, i - objectStart + 1));
+                chunks.push_back(text.substr(chunkStart, i - chunkStart + 1));
             }
         }
     }
 
-    return objects;
+    return chunks;
+}
+
+std::vector<std::string> splitObjects(const std::string& json) {
+    return splitBalanced(json, '{', '}');
 }
 
 std::string extractStringField(const std::string& object, const std::string& key) {
@@ -141,6 +147,30 @@ bool extractBoolField(const std::string& object, const std::string& key) {
     return object.compare(valueStart, 4, "true") == 0;
 }
 
+// Locates "key": [...] and returns the matching bracketed substring
+// (string-aware, so literal '[' / ']' inside a todo's title/notes don't
+// throw off the match).
+std::string extractArrayFieldText(const std::string& object, const std::string& key) {
+    std::string needle = "\"" + key + "\"";
+    size_t keyPos = object.find(needle);
+    if (keyPos == std::string::npos) {
+        return "";
+    }
+
+    size_t colonPos = object.find(':', keyPos + needle.size());
+    if (colonPos == std::string::npos) {
+        return "";
+    }
+
+    size_t bracketStart = object.find('[', colonPos);
+    if (bracketStart == std::string::npos) {
+        return "";
+    }
+
+    std::vector<std::string> chunks = splitBalanced(object.substr(bracketStart), '[', ']');
+    return chunks.empty() ? "" : chunks.front();
+}
+
 std::string escapeString(const std::string& value) {
     std::string escaped;
     for (char c : value) {
@@ -152,12 +182,8 @@ std::string escapeString(const std::string& value) {
     return escaped;
 }
 
-}  // namespace
-
-std::vector<Todo> loadTodos(const std::string& filePath) {
+std::vector<Todo> parseTodos(const std::string& json) {
     std::vector<Todo> todos;
-    std::string json = readFile(filePath);
-
     for (const std::string& object : splitObjects(json)) {
         Todo todo;
         todo.id = extractIntField(object, "id");
@@ -166,24 +192,93 @@ std::vector<Todo> loadTodos(const std::string& filePath) {
         todo.done = extractBoolField(object, "done");
         todos.push_back(todo);
     }
-
     return todos;
+}
+
+std::string serializeTodoObject(const Todo& todo) {
+    std::string object = "{\"id\": " + std::to_string(todo.id)
+        + ", \"title\": \"" + escapeString(todo.title)
+        + "\", \"notes\": \"" + escapeString(todo.notes)
+        + "\", \"done\": " + (todo.done ? "true" : "false") + "}";
+    return object;
+}
+
+std::string serializeTodos(const std::vector<Todo>& todos) {
+    std::string json = "[\n";
+    for (size_t i = 0; i < todos.size(); ++i) {
+        json += "  " + serializeTodoObject(todos[i]);
+        if (i + 1 < todos.size()) {
+            json += ",";
+        }
+        json += "\n";
+    }
+    json += "]\n";
+    return json;
+}
+
+std::string serializeTodosCompact(const std::vector<Todo>& todos) {
+    std::string json = "[";
+    for (size_t i = 0; i < todos.size(); ++i) {
+        if (i > 0) {
+            json += ",";
+        }
+        json += serializeTodoObject(todos[i]);
+    }
+    json += "]";
+    return json;
+}
+
+std::vector<std::vector<Todo>> parseTodoSnapshots(const std::string& arrayText) {
+    std::vector<std::vector<Todo>> snapshots;
+    if (arrayText.size() < 2) {
+        return snapshots;
+    }
+    std::string inner = arrayText.substr(1, arrayText.size() - 2);
+    for (const std::string& snapshotText : splitBalanced(inner, '[', ']')) {
+        snapshots.push_back(parseTodos(snapshotText));
+    }
+    return snapshots;
+}
+
+}  // namespace
+
+std::vector<Todo> loadTodos(const std::string& filePath) {
+    return parseTodos(readFile(filePath));
 }
 
 void saveTodos(const std::string& filePath, const std::vector<Todo>& todos) {
     std::ofstream file(filePath);
+    file << serializeTodos(todos);
+}
 
-    file << "[\n";
-    for (size_t i = 0; i < todos.size(); ++i) {
-        const Todo& todo = todos[i];
-        file << "  {\"id\": " << todo.id
-             << ", \"title\": \"" << escapeString(todo.title)
-             << "\", \"notes\": \"" << escapeString(todo.notes)
-             << "\", \"done\": " << (todo.done ? "true" : "false") << "}";
-        if (i + 1 < todos.size()) {
-            file << ",";
-        }
-        file << "\n";
+TodoHistory loadHistory(const std::string& filePath) {
+    TodoHistory history;
+    std::string json = readFile(filePath);
+    if (json.empty()) {
+        return history;
     }
-    file << "]\n";
+
+    history.undoStack = parseTodoSnapshots(extractArrayFieldText(json, "undo"));
+    history.redoStack = parseTodoSnapshots(extractArrayFieldText(json, "redo"));
+    return history;
+}
+
+void saveHistory(const std::string& filePath, const TodoHistory& history) {
+    std::ofstream file(filePath);
+
+    file << "{\n  \"undo\": [";
+    for (size_t i = 0; i < history.undoStack.size(); ++i) {
+        if (i > 0) {
+            file << ", ";
+        }
+        file << serializeTodosCompact(history.undoStack[i]);
+    }
+    file << "],\n  \"redo\": [";
+    for (size_t i = 0; i < history.redoStack.size(); ++i) {
+        if (i > 0) {
+            file << ", ";
+        }
+        file << serializeTodosCompact(history.redoStack[i]);
+    }
+    file << "]\n}\n";
 }
