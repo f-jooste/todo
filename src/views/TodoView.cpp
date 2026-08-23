@@ -29,42 +29,60 @@ todo \- terminal todo list manager
 .SH DESCRIPTION
 todo is a full-screen terminal todo list manager navigated with vim-style
 key bindings. Tasks are stored as JSON and saved automatically after every
-change.
+change. It has two views: the list, and a detail pane for a single task.
 .SH NAVIGATION
 .TP
 .B j / k
-Move the selection down / up.
+Move the selection down / up. Works in the list and in the detail pane; in
+the pane, the newly selected task's details replace what's shown.
 .TP
 .B gg
 Jump to the first task.
 .TP
 .B G
 Jump to the last task.
+.SH DETAIL PANE
+.TP
+.B Enter
+Open a detail pane for the selected task, showing its title and notes.
+.TP
+.B q
+Close the detail pane and return to the list. Quits the app instead when no
+pane is open.
 .SH EDITING
 .TP
-.B o / O
-Insert a new task below / above the selected task.
+.B i
+Edit the selected task's title. Opens the detail pane first if it isn't
+already open, then edits the title there. Press Escape to cancel without
+making any change.
 .TP
-.B i / a
-Edit the selected task.
+.B a
+Edit the selected task's notes. Opens the detail pane first if it isn't
+already open, then edits the notes there. Press Escape to cancel without
+making any change.
+.TP
+.B o / O
+Insert a new task below / above the selected task. List view only.
 .TP
 .B d
-Mark the selected task as done.
+Mark the selected task as done. Closes the detail pane automatically if it
+was open, since the task disappears from the list.
 .SH HISTORY
 .TP
 .B u
-Undo the last change.
+Undo the last change. Works in the list and in the detail pane.
 .TP
 .B Ctrl-R
-Redo the last undone change.
+Redo the last undone change. Works in the list and in the detail pane.
 .SH COMMANDS
 .TP
 .B :help
-Open this manual page.
+Open this manual page. Works from the list or the detail pane. Press
+Escape while typing a command to cancel it.
 .SH QUITTING
 .TP
 .B q
-Save and exit, returning to the shell.
+From the list view: save and exit, returning to the shell.
 )";
 }  // namespace
 
@@ -119,7 +137,7 @@ void displayTodoDetail(const std::vector<Todo>& todos, int selectedIndex, const 
     }
 
     std::vector<std::string> rightLines;
-    rightLines.push_back("\033[1m" + detail.title + "\033[0m");
+    rightLines.push_back("\033[1m\033[4m" + detail.title + "\033[0m");
     rightLines.push_back("");
     rightLines.push_back("Notes:");
     rightLines.push_back(detail.notes.empty() ? "(none)" : detail.notes);

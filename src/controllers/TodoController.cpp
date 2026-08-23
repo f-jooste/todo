@@ -86,6 +86,7 @@ void recordUndoPoint(const std::string& historyFilePath,
 void runTodoApp(const std::string& todosFilePath, const std::string& historyFilePath) {
     std::vector<Todo> todos = loadTodos(todosFilePath);
     int selectedIndex = 0;
+    bool detailOpen = false;
     TodoHistory history = loadHistory(historyFilePath);
     std::vector<std::vector<Todo>> undoStack = history.undoStack;
     std::vector<std::vector<Todo>> redoStack = history.redoStack;
@@ -105,11 +106,23 @@ void runTodoApp(const std::string& todosFilePath, const std::string& historyFile
         }
 
         clearScreen();
-        displayTodos(visibleTodos, visibleTodos.empty() ? -1 : selectedIndex);
+        if (detailOpen && !visible.empty()) {
+            displayTodoDetail(visibleTodos, selectedIndex, todos[visible[selectedIndex]]);
+        } else {
+            detailOpen = false;
+            displayTodos(visibleTodos, visibleTodos.empty() ? -1 : selectedIndex);
+        }
         displayHelpHint();
 
         char key = 0;
-        if (!std::cin.get(key) || key == 'q') {
+        if (!std::cin.get(key)) {
+            break;
+        }
+        if (key == 'q') {
+            if (detailOpen) {
+                detailOpen = false;
+                continue;
+            }
             break;
         }
 
@@ -128,8 +141,13 @@ void runTodoApp(const std::string& todosFilePath, const std::string& historyFile
             recordUndoPoint(historyFilePath, undoStack, redoStack, todos);
             todos[visible[selectedIndex]].done = true;
             saveTodos(todosFilePath, todos);
+            detailOpen = false;
         } else if (key == 'i' && !visible.empty()) {
             Todo& todo = todos[visible[selectedIndex]];
+            if (!detailOpen) {
+                detailOpen = true;
+                displayTodoDetail(visibleTodos, selectedIndex, todo);
+            }
             std::optional<std::string> title = readRawLine("Title [" + todo.title + "]: ");
             if (title) {
                 recordUndoPoint(historyFilePath, undoStack, redoStack, todos);
@@ -140,6 +158,10 @@ void runTodoApp(const std::string& todosFilePath, const std::string& historyFile
             }
         } else if (key == 'a' && !visible.empty()) {
             Todo& todo = todos[visible[selectedIndex]];
+            if (!detailOpen) {
+                detailOpen = true;
+                displayTodoDetail(visibleTodos, selectedIndex, todo);
+            }
             std::optional<std::string> notes = readRawLine("Notes [" + todo.notes + "]: ");
             if (notes) {
                 recordUndoPoint(historyFilePath, undoStack, redoStack, todos);
@@ -172,24 +194,8 @@ void runTodoApp(const std::string& todosFilePath, const std::string& historyFile
                 enableRawMode();
             }
         } else if ((key == '\n' || key == '\r') && !visible.empty()) {
-            int detailIndex = visible[selectedIndex];
-            bool paneOpen = true;
-
-            while (paneOpen) {
-                displayTodoDetail(visibleTodos, selectedIndex, todos[detailIndex]);
-                displayHelpHint();
-
-                char paneKey = 0;
-                if (!std::cin.get(paneKey) || paneKey == 'q') {
-                    paneOpen = false;
-                } else if (paneKey == 'd') {
-                    recordUndoPoint(historyFilePath, undoStack, redoStack, todos);
-                    todos[detailIndex].done = true;
-                    saveTodos(todosFilePath, todos);
-                    paneOpen = false;
-                }
-            }
-        } else if (key == 'o' || key == 'O') {
+            detailOpen = true;
+        } else if ((key == 'o' || key == 'O') && !detailOpen) {
             int insertPos;
             if (visible.empty()) {
                 insertPos = static_cast<int>(todos.size());
