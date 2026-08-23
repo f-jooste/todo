@@ -4,11 +4,23 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
 
 namespace {
 struct termios originalTermios;
+
+void getTerminalSize(int& rows, int& cols) {
+    struct winsize ws;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0 && ws.ws_col > 0) {
+        rows = ws.ws_row;
+        cols = ws.ws_col;
+    } else {
+        rows = 24;
+        cols = 80;
+    }
+}
 
 // Classic man(7) macros so `man -l` renders this like any other manual page.
 const char* kHelpSource = R"(.TH TODO 1 "" "" "Todo Manual"
@@ -64,13 +76,65 @@ void displayTodos(const std::vector<Todo>& todos, int selectedIndex) {
 
     for (size_t i = 0; i < todos.size(); ++i) {
         const Todo& todo = todos[i];
-        std::cout << (static_cast<int>(i) == selectedIndex ? "> " : "  ");
-        std::cout << "[" << todo.id << "] " << todo.title;
-        if (!todo.notes.empty()) {
-            std::cout << " - " << todo.notes;
-        }
-        std::cout << std::endl;
+        std::cout << (static_cast<int>(i) == selectedIndex ? "> " : "  ") << todo.title << std::endl;
     }
+}
+
+void displayHelpHint() {
+    int rows = 0;
+    int cols = 0;
+    getTerminalSize(rows, cols);
+
+    std::cout << "\033[" << rows << ";1H"
+               << "\033[3m\033[2mtype :help to see list of commands\033[0m" << std::flush;
+}
+
+void beginPrompt(const std::string& label) {
+    int rows = 0;
+    int cols = 0;
+    getTerminalSize(rows, cols);
+
+    std::cout << "\033[" << rows << ";1H\033[2K" << label << std::flush;
+}
+
+void displayTodoDetail(const std::vector<Todo>& todos, int selectedIndex, const Todo& detail) {
+    int rows = 0;
+    int cols = 0;
+    getTerminalSize(rows, cols);
+
+    int leftWidth = cols * 35 / 100;
+    if (leftWidth < 10) {
+        leftWidth = 10;
+    }
+    int dividerCol = leftWidth + 1;
+    int rightCol = leftWidth + 3;
+
+    std::vector<std::string> leftLines;
+    for (size_t i = 0; i < todos.size(); ++i) {
+        std::string line = (static_cast<int>(i) == selectedIndex ? "> " : "  ") + todos[i].title;
+        if (static_cast<int>(line.size()) > leftWidth - 1) {
+            line = line.substr(0, leftWidth - 1);
+        }
+        leftLines.push_back(line);
+    }
+
+    std::vector<std::string> rightLines;
+    rightLines.push_back("\033[1m" + detail.title + "\033[0m");
+    rightLines.push_back("");
+    rightLines.push_back("Notes:");
+    rightLines.push_back(detail.notes.empty() ? "(none)" : detail.notes);
+
+    int contentRows = rows - 1;  // leave the last row for the help hint
+    for (int row = 0; row < contentRows; ++row) {
+        std::string left = (row < static_cast<int>(leftLines.size())) ? leftLines[row] : "";
+        std::cout << "\033[" << (row + 1) << ";1H" << left;
+        std::cout << "\033[" << (row + 1) << ";" << dividerCol << "H|";
+
+        if (row < static_cast<int>(rightLines.size())) {
+            std::cout << "\033[" << (row + 1) << ";" << rightCol << "H" << rightLines[row];
+        }
+    }
+    std::cout << std::flush;
 }
 
 void showHelp() {

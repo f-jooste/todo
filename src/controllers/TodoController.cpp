@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <optional>
 
 #include "../models/Todo.h"
 #include "../models/TodoStore.h"
@@ -32,24 +33,33 @@ Todo promptForNewTodo(int id) {
     return todo;
 }
 
-Todo promptForEditedTodo(const Todo& existing) {
-    Todo todo = existing;
+// Reads a line character-by-character in raw mode at the bottom-row prompt
+// so Escape can abort it cleanly, as if it had never been started. Used for
+// both ':' commands and single-field todo edits.
+std::optional<std::string> readRawLine(const std::string& label) {
+    std::string input;
+    beginPrompt(label);
 
-    std::cout << "Title [" << existing.title << "]: ";
-    std::string title;
-    std::getline(std::cin, title);
-    if (!title.empty()) {
-        todo.title = title;
+    while (true) {
+        char c = 0;
+        if (!std::cin.get(c)) {
+            return std::nullopt;
+        }
+
+        if (c == 27) {  // Escape
+            return std::nullopt;
+        } else if (c == '\n' || c == '\r') {
+            return input;
+        } else if (c == 127 || c == 8) {  // Backspace
+            if (!input.empty()) {
+                input.pop_back();
+                std::cout << "\b \b" << std::flush;
+            }
+        } else {
+            input += c;
+            std::cout << c << std::flush;
+        }
     }
-
-    std::cout << "Notes [" << existing.notes << "]: ";
-    std::string notes;
-    std::getline(std::cin, notes);
-    if (!notes.empty()) {
-        todo.notes = notes;
-    }
-
-    return todo;
 }
 
 std::vector<int> visibleIndices(const std::vector<Todo>& todos) {
@@ -96,7 +106,7 @@ void runTodoApp(const std::string& todosFilePath, const std::string& historyFile
 
         clearScreen();
         displayTodos(visibleTodos, visibleTodos.empty() ? -1 : selectedIndex);
-        std::cout << "\n\033[3m\033[2mtype :help to see list of commands\033[0m" << std::endl;
+        displayHelpHint();
 
         char key = 0;
         if (!std::cin.get(key) || key == 'q') {
@@ -118,13 +128,26 @@ void runTodoApp(const std::string& todosFilePath, const std::string& historyFile
             recordUndoPoint(historyFilePath, undoStack, redoStack, todos);
             todos[visible[selectedIndex]].done = true;
             saveTodos(todosFilePath, todos);
-        } else if ((key == 'i' || key == 'a') && !visible.empty()) {
-            recordUndoPoint(historyFilePath, undoStack, redoStack, todos);
-
-            disableRawMode();
-            todos[visible[selectedIndex]] = promptForEditedTodo(todos[visible[selectedIndex]]);
-            saveTodos(todosFilePath, todos);
-            enableRawMode();
+        } else if (key == 'i' && !visible.empty()) {
+            Todo& todo = todos[visible[selectedIndex]];
+            std::optional<std::string> title = readRawLine("Title [" + todo.title + "]: ");
+            if (title) {
+                recordUndoPoint(historyFilePath, undoStack, redoStack, todos);
+                if (!title->empty()) {
+                    todo.title = *title;
+                }
+                saveTodos(todosFilePath, todos);
+            }
+        } else if (key == 'a' && !visible.empty()) {
+            Todo& todo = todos[visible[selectedIndex]];
+            std::optional<std::string> notes = readRawLine("Notes [" + todo.notes + "]: ");
+            if (notes) {
+                recordUndoPoint(historyFilePath, undoStack, redoStack, todos);
+                if (!notes->empty()) {
+                    todo.notes = *notes;
+                }
+                saveTodos(todosFilePath, todos);
+            }
         } else if (key == 'u') {
             if (!undoStack.empty()) {
                 redoStack.push_back(todos);
@@ -142,14 +165,30 @@ void runTodoApp(const std::string& todosFilePath, const std::string& historyFile
                 saveHistory(historyFilePath, {undoStack, redoStack});
             }
         } else if (key == ':') {
-            disableRawMode();
-            std::cout << ":";
-            std::string command;
-            std::getline(std::cin, command);
-            if (command == "help" || command == "h") {
+            std::optional<std::string> command = readRawLine(":");
+            if (command && (*command == "help" || *command == "h")) {
+                disableRawMode();
                 showHelp();
+                enableRawMode();
             }
-            enableRawMode();
+        } else if ((key == '\n' || key == '\r') && !visible.empty()) {
+            int detailIndex = visible[selectedIndex];
+            bool paneOpen = true;
+
+            while (paneOpen) {
+                displayTodoDetail(visibleTodos, selectedIndex, todos[detailIndex]);
+                displayHelpHint();
+
+                char paneKey = 0;
+                if (!std::cin.get(paneKey) || paneKey == 'q') {
+                    paneOpen = false;
+                } else if (paneKey == 'd') {
+                    recordUndoPoint(historyFilePath, undoStack, redoStack, todos);
+                    todos[detailIndex].done = true;
+                    saveTodos(todosFilePath, todos);
+                    paneOpen = false;
+                }
+            }
         } else if (key == 'o' || key == 'O') {
             int insertPos;
             if (visible.empty()) {
