@@ -28,6 +28,31 @@ void getTerminalSize(int& rows, int& cols) {
     }
 }
 
+struct DetailLayout {
+    int rows;
+    int cols;
+    int leftWidth;
+    int dividerCol;
+    int rightCol;
+};
+
+// Matches displayTodoDetail's rightLines ordering: title, blank, "Notes:", notes.
+constexpr int kTitleFieldRow = 1;
+constexpr int kNotesFieldRow = 4;
+
+DetailLayout computeDetailLayout() {
+    DetailLayout layout;
+    getTerminalSize(layout.rows, layout.cols);
+
+    layout.leftWidth = layout.cols * 35 / 100;
+    if (layout.leftWidth < 10) {
+        layout.leftWidth = 10;
+    }
+    layout.dividerCol = layout.leftWidth + 1;
+    layout.rightCol = layout.leftWidth + 3;
+    return layout;
+}
+
 // Classic man(7) macros so `man -l` renders this like any other manual page.
 const char* kHelpSource = R"(.TH TODO 1 "" "" "Todo Manual"
 .SH NAME
@@ -58,17 +83,23 @@ pane is open.
 .SH EDITING
 .TP
 .B i
-Edit the selected task's title. Opens the detail pane first if it isn't
-already open, then edits the title there. Press Escape to cancel without
-making any change.
+Edit the selected task's title in place, with a cursor in the detail pane.
+Opens the detail pane first if it isn't already open. Left/Right move the
+cursor, Home/End jump to the start/end, Backspace/Delete remove characters
+at the cursor, and Enter saves exactly what's shown. Press Escape to cancel
+without making any change.
 .TP
 .B a
-Edit the selected task's notes. Opens the detail pane first if it isn't
-already open, then edits the notes there. Press Escape to cancel without
-making any change.
+Edit the selected task's notes in place, the same way as
+.BR i .
+Opens the detail pane first if it isn't already open. Press Escape to
+cancel without making any change.
 .TP
 .B o / O
-Insert a new task below / above the selected task. List view only.
+Insert a new task below / above the selected task. List view only. Opens the
+detail pane with the cursor in the title field; Enter moves to notes, and
+Enter again saves the new task. Escape, or pressing Enter on an empty
+title, cancels without creating anything.
 .TP
 .B d
 Mark the selected task as done. Closes the detail pane automatically if it
@@ -122,16 +153,11 @@ void beginPrompt(const std::string& label) {
 }
 
 void displayTodoDetail(const std::vector<Todo>& todos, int selectedIndex, const Todo& detail) {
-    int rows = 0;
-    int cols = 0;
-    getTerminalSize(rows, cols);
-
-    int leftWidth = cols * 35 / 100;
-    if (leftWidth < 10) {
-        leftWidth = 10;
-    }
-    int dividerCol = leftWidth + 1;
-    int rightCol = leftWidth + 3;
+    DetailLayout layout = computeDetailLayout();
+    int rows = layout.rows;
+    int leftWidth = layout.leftWidth;
+    int dividerCol = layout.dividerCol;
+    int rightCol = layout.rightCol;
 
     std::vector<std::string> leftLines;
     for (size_t i = 0; i < todos.size(); ++i) {
@@ -159,6 +185,14 @@ void displayTodoDetail(const std::vector<Todo>& todos, int selectedIndex, const 
         }
     }
     std::cout << std::flush;
+}
+
+void redrawDetailField(bool isTitleField, const std::string& text, int cursorPos) {
+    DetailLayout layout = computeDetailLayout();
+    int row = isTitleField ? kTitleFieldRow : kNotesFieldRow;
+
+    std::cout << "\033[" << row << ";" << layout.rightCol << "H\033[K" << text;
+    std::cout << "\033[" << row << ";" << (layout.rightCol + cursorPos) << "H" << std::flush;
 }
 
 void showHelp() {

@@ -5,6 +5,7 @@
 #include <functional>
 #include <iostream>
 #include <optional>
+#include <poll.h>
 #include <unistd.h>
 
 #include "../models/Todo.h"
@@ -34,6 +35,137 @@ KeyReadResult readKeyInterruptible(char& outKey) {
     }
 }
 
+// Peeks at stdin for up to timeoutMs, used to tell a lone Escape apart from the
+// start of a multi-byte arrow/Home/End/Delete escape sequence. A timeout or an
+// EINTR (e.g. from a resize) is reported as "nothing arrived" without touching
+// the resize flag, so a real resize is simply picked up on the next full key read.
+bool tryReadWithTimeout(char& outC, int timeoutMs) {
+    struct pollfd pfd {STDIN_FILENO, POLLIN, 0};
+    int ret = poll(&pfd, 1, timeoutMs);
+    if (ret <= 0) {
+        return false;
+    }
+    return read(STDIN_FILENO, &outC, 1) == 1;
+}
+
+enum class EditKey { Char, Left, Right, Home, End, Backspace, Delete, Enter, Escape, Resized, Eof, Ignore };
+
+struct EditKeyEvent {
+    EditKey type;
+    char ch = 0;
+};
+
+// Reads one logical key for the in-pane field editor, decoding ANSI CSI escape
+// sequences (arrows, Home/End, Delete) in addition to plain characters.
+EditKeyEvent readEditKey() {
+    char c = 0;
+    KeyReadResult result = readKeyInterruptible(c);
+    if (result == KeyReadResult::Eof) {
+        return {EditKey::Eof};
+    }
+    if (result == KeyReadResult::Resized) {
+        return {EditKey::Resized};
+    }
+
+    if (c == 27) {  // Escape, or the start of a CSI sequence
+        char c2 = 0;
+        if (!tryReadWithTimeout(c2, 50) || c2 != '[') {
+            return {EditKey::Escape};
+        }
+        char c3 = 0;
+        if (!tryReadWithTimeout(c3, 50)) {
+            return {EditKey::Escape};
+        }
+        if (c3 == 'C') return {EditKey::Right};
+        if (c3 == 'D') return {EditKey::Left};
+        if (c3 == 'H') return {EditKey::Home};
+        if (c3 == 'F') return {EditKey::End};
+        if (c3 >= '0' && c3 <= '9') {
+            std::string num(1, c3);
+            char cn = 0;
+            while (tryReadWithTimeout(cn, 50) && cn != '~') {
+                num += cn;
+            }
+            if (num == "1") return {EditKey::Home};
+            if (num == "3") return {EditKey::Delete};
+            if (num == "4") return {EditKey::End};
+        }
+        return {EditKey::Ignore};
+    }
+    if (c == '\n' || c == '\r') {
+        return {EditKey::Enter};
+    }
+    if (c == 127 || c == 8) {
+        return {EditKey::Backspace};
+    }
+    return {EditKey::Char, c};
+}
+
+// Edits text in place in the detail pane's title/notes field, with a real cursor
+// that Left/Right/Home/End move and Backspace/Delete edit at. Returns the text
+// exactly as shown when Enter is pressed, or nullopt if cancelled (Escape/EOF).
+std::optional<std::string> readFieldWithCursor(bool isTitleField, const std::string& initialValue,
+                                                const std::function<void()>& renderBackground) {
+    std::string input = initialValue;
+    int cursorPos = static_cast<int>(input.size());
+    redrawDetailField(isTitleField, input, cursorPos);
+
+    while (true) {
+        EditKeyEvent event = readEditKey();
+        switch (event.type) {
+            case EditKey::Eof:
+            case EditKey::Escape:
+                return std::nullopt;
+            case EditKey::Enter:
+                return input;
+            case EditKey::Resized:
+                renderBackground();
+                redrawDetailField(isTitleField, input, cursorPos);
+                break;
+            case EditKey::Left:
+                if (cursorPos > 0) {
+                    --cursorPos;
+                }
+                redrawDetailField(isTitleField, input, cursorPos);
+                break;
+            case EditKey::Right:
+                if (cursorPos < static_cast<int>(input.size())) {
+                    ++cursorPos;
+                }
+                redrawDetailField(isTitleField, input, cursorPos);
+                break;
+            case EditKey::Home:
+                cursorPos = 0;
+                redrawDetailField(isTitleField, input, cursorPos);
+                break;
+            case EditKey::End:
+                cursorPos = static_cast<int>(input.size());
+                redrawDetailField(isTitleField, input, cursorPos);
+                break;
+            case EditKey::Backspace:
+                if (cursorPos > 0) {
+                    input.erase(cursorPos - 1, 1);
+                    --cursorPos;
+                    redrawDetailField(isTitleField, input, cursorPos);
+                }
+                break;
+            case EditKey::Delete:
+                if (cursorPos < static_cast<int>(input.size())) {
+                    input.erase(cursorPos, 1);
+                    redrawDetailField(isTitleField, input, cursorPos);
+                }
+                break;
+            case EditKey::Char:
+                input.insert(static_cast<size_t>(cursorPos), 1, event.ch);
+                ++cursorPos;
+                redrawDetailField(isTitleField, input, cursorPos);
+                break;
+            case EditKey::Ignore:
+                break;
+        }
+    }
+}
+
 int nextId(const std::vector<Todo>& todos) {
     int maxId = 0;
     for (const Todo& todo : todos) {
@@ -44,17 +176,34 @@ int nextId(const std::vector<Todo>& todos) {
     return maxId + 1;
 }
 
-Todo promptForNewTodo(int id) {
-    Todo todo;
-    todo.id = id;
+// Creates a new todo by editing directly in the detail pane: title first (Enter
+// advances to notes; an empty title cancels), then notes (Enter saves). Escape at
+// either step abandons the whole thing, discarding any title already typed.
+std::optional<Todo> promptForNewTodoInPane(int id, const std::vector<Todo>& visibleTodos, int selectedIndex) {
+    Todo newTodo;
+    newTodo.id = id;
 
-    std::cout << "Title: ";
-    std::getline(std::cin, todo.title);
+    auto renderNewTodoBackground = [&]() {
+        clearScreen();
+        displayTodoDetail(visibleTodos, selectedIndex, newTodo);
+        displayHelpHint();
+    };
+    renderNewTodoBackground();
 
-    std::cout << "Notes: ";
-    std::getline(std::cin, todo.notes);
+    std::optional<std::string> title = readFieldWithCursor(true, "", renderNewTodoBackground);
+    if (!title || title->empty()) {
+        return std::nullopt;
+    }
+    newTodo.title = *title;
+    renderNewTodoBackground();
 
-    return todo;
+    std::optional<std::string> notes = readFieldWithCursor(false, "", renderNewTodoBackground);
+    if (!notes) {
+        return std::nullopt;
+    }
+    newTodo.notes = *notes;
+
+    return newTodo;
 }
 
 // Reads a line character-by-character in raw mode at the bottom-row prompt
@@ -149,9 +298,9 @@ void runTodoApp(const std::string& todosFilePath, const std::string& historyFile
             } else {
                 displayTodos(visibleTodos, visibleTodos.empty() ? -1 : selectedIndex);
             }
+            displayHelpHint();
         };
         renderBackground();
-        displayHelpHint();
 
         char key = 0;
         KeyReadResult keyResult = readKeyInterruptible(key);
@@ -189,30 +338,24 @@ void runTodoApp(const std::string& todosFilePath, const std::string& historyFile
             Todo& todo = todos[visible[selectedIndex]];
             if (!detailOpen) {
                 detailOpen = true;
-                displayTodoDetail(visibleTodos, selectedIndex, todo);
+                renderBackground();
             }
-            std::optional<std::string> title =
-                readRawLine("Title [" + todo.title + "]: ", renderBackground);
+            std::optional<std::string> title = readFieldWithCursor(true, todo.title, renderBackground);
             if (title) {
                 recordUndoPoint(historyFilePath, undoStack, redoStack, todos);
-                if (!title->empty()) {
-                    todo.title = *title;
-                }
+                todo.title = *title;
                 saveTodos(todosFilePath, todos);
             }
         } else if (key == 'a' && !visible.empty()) {
             Todo& todo = todos[visible[selectedIndex]];
             if (!detailOpen) {
                 detailOpen = true;
-                displayTodoDetail(visibleTodos, selectedIndex, todo);
+                renderBackground();
             }
-            std::optional<std::string> notes =
-                readRawLine("Notes [" + todo.notes + "]: ", renderBackground);
+            std::optional<std::string> notes = readFieldWithCursor(false, todo.notes, renderBackground);
             if (notes) {
                 recordUndoPoint(historyFilePath, undoStack, redoStack, todos);
-                if (!notes->empty()) {
-                    todo.notes = *notes;
-                }
+                todo.notes = *notes;
                 saveTodos(todosFilePath, todos);
             }
         } else if (key == 'u') {
@@ -250,19 +393,18 @@ void runTodoApp(const std::string& todosFilePath, const std::string& historyFile
                 insertPos = visible[selectedIndex];
             }
 
-            recordUndoPoint(historyFilePath, undoStack, redoStack, todos);
+            std::optional<Todo> newTodo = promptForNewTodoInPane(nextId(todos), visibleTodos, selectedIndex);
+            if (newTodo) {
+                recordUndoPoint(historyFilePath, undoStack, redoStack, todos);
+                todos.insert(todos.begin() + insertPos, *newTodo);
+                saveTodos(todosFilePath, todos);
 
-            disableRawMode();
-            Todo todo = promptForNewTodo(nextId(todos));
-            todos.insert(todos.begin() + insertPos, todo);
-            saveTodos(todosFilePath, todos);
-            enableRawMode();
-
-            std::vector<int> updatedVisible = visibleIndices(todos);
-            auto it = std::find(updatedVisible.begin(), updatedVisible.end(), insertPos);
-            selectedIndex = (it != updatedVisible.end())
-                ? static_cast<int>(it - updatedVisible.begin())
-                : static_cast<int>(updatedVisible.size()) - 1;
+                std::vector<int> updatedVisible = visibleIndices(todos);
+                auto it = std::find(updatedVisible.begin(), updatedVisible.end(), insertPos);
+                selectedIndex = (it != updatedVisible.end())
+                    ? static_cast<int>(it - updatedVisible.begin())
+                    : static_cast<int>(updatedVisible.size()) - 1;
+            }
         }
     }
 }
