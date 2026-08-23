@@ -1,14 +1,38 @@
 #include "TodoController.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <functional>
 #include <iostream>
 #include <optional>
+#include <unistd.h>
 
 #include "../models/Todo.h"
 #include "../models/TodoStore.h"
 #include "../views/TodoView.h"
 
 namespace {
+
+enum class KeyReadResult { Key, Resized, Eof };
+
+// Reads a single byte from stdin, retrying across signal interruptions unless
+// the interruption was a terminal resize, in which case the caller is told so
+// it can redraw before waiting for the next key.
+KeyReadResult readKeyInterruptible(char& outKey) {
+    while (true) {
+        ssize_t n = read(STDIN_FILENO, &outKey, 1);
+        if (n == 1) {
+            return KeyReadResult::Key;
+        }
+        if (n < 0 && errno == EINTR) {
+            if (terminalResizePending()) {
+                return KeyReadResult::Resized;
+            }
+            continue;
+        }
+        return KeyReadResult::Eof;
+    }
+}
 
 int nextId(const std::vector<Todo>& todos) {
     int maxId = 0;
@@ -35,15 +59,25 @@ Todo promptForNewTodo(int id) {
 
 // Reads a line character-by-character in raw mode at the bottom-row prompt
 // so Escape can abort it cleanly, as if it had never been started. Used for
-// both ':' commands and single-field todo edits.
-std::optional<std::string> readRawLine(const std::string& label) {
+// both ':' commands and single-field todo edits. On a terminal resize,
+// renderBackground redraws the list/detail pane before the prompt and its
+// in-progress input are reprinted on the (possibly relocated) bottom row.
+std::optional<std::string> readRawLine(const std::string& label,
+                                        const std::function<void()>& renderBackground) {
     std::string input;
     beginPrompt(label);
 
     while (true) {
         char c = 0;
-        if (!std::cin.get(c)) {
+        KeyReadResult result = readKeyInterruptible(c);
+        if (result == KeyReadResult::Eof) {
             return std::nullopt;
+        }
+        if (result == KeyReadResult::Resized) {
+            renderBackground();
+            beginPrompt(label);
+            std::cout << input << std::flush;
+            continue;
         }
 
         if (c == 27) {  // Escape
@@ -105,17 +139,26 @@ void runTodoApp(const std::string& todosFilePath, const std::string& historyFile
             visibleTodos.push_back(todos[idx]);
         }
 
-        clearScreen();
-        if (detailOpen && !visible.empty()) {
-            displayTodoDetail(visibleTodos, selectedIndex, todos[visible[selectedIndex]]);
-        } else {
+        if (detailOpen && visible.empty()) {
             detailOpen = false;
-            displayTodos(visibleTodos, visibleTodos.empty() ? -1 : selectedIndex);
         }
+        auto renderBackground = [&]() {
+            clearScreen();
+            if (detailOpen && !visible.empty()) {
+                displayTodoDetail(visibleTodos, selectedIndex, todos[visible[selectedIndex]]);
+            } else {
+                displayTodos(visibleTodos, visibleTodos.empty() ? -1 : selectedIndex);
+            }
+        };
+        renderBackground();
         displayHelpHint();
 
         char key = 0;
-        if (!std::cin.get(key)) {
+        KeyReadResult keyResult = readKeyInterruptible(key);
+        if (keyResult == KeyReadResult::Resized) {
+            continue;
+        }
+        if (keyResult == KeyReadResult::Eof) {
             break;
         }
         if (key == 'q') {
@@ -134,7 +177,7 @@ void runTodoApp(const std::string& todosFilePath, const std::string& historyFile
             selectedIndex = static_cast<int>(visible.size()) - 1;
         } else if (key == 'g') {
             char nextKey = 0;
-            if (std::cin.get(nextKey) && nextKey == 'g' && !visible.empty()) {
+            if (readKeyInterruptible(nextKey) == KeyReadResult::Key && nextKey == 'g' && !visible.empty()) {
                 selectedIndex = 0;
             }
         } else if (key == 'd' && !visible.empty()) {
@@ -148,7 +191,8 @@ void runTodoApp(const std::string& todosFilePath, const std::string& historyFile
                 detailOpen = true;
                 displayTodoDetail(visibleTodos, selectedIndex, todo);
             }
-            std::optional<std::string> title = readRawLine("Title [" + todo.title + "]: ");
+            std::optional<std::string> title =
+                readRawLine("Title [" + todo.title + "]: ", renderBackground);
             if (title) {
                 recordUndoPoint(historyFilePath, undoStack, redoStack, todos);
                 if (!title->empty()) {
@@ -162,7 +206,8 @@ void runTodoApp(const std::string& todosFilePath, const std::string& historyFile
                 detailOpen = true;
                 displayTodoDetail(visibleTodos, selectedIndex, todo);
             }
-            std::optional<std::string> notes = readRawLine("Notes [" + todo.notes + "]: ");
+            std::optional<std::string> notes =
+                readRawLine("Notes [" + todo.notes + "]: ", renderBackground);
             if (notes) {
                 recordUndoPoint(historyFilePath, undoStack, redoStack, todos);
                 if (!notes->empty()) {
@@ -187,7 +232,7 @@ void runTodoApp(const std::string& todosFilePath, const std::string& historyFile
                 saveHistory(historyFilePath, {undoStack, redoStack});
             }
         } else if (key == ':') {
-            std::optional<std::string> command = readRawLine(":");
+            std::optional<std::string> command = readRawLine(":", renderBackground);
             if (command && (*command == "help" || *command == "h")) {
                 disableRawMode();
                 showHelp();

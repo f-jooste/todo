@@ -1,5 +1,6 @@
 #include "TodoView.h"
 
+#include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -10,6 +11,11 @@
 
 namespace {
 struct termios originalTermios;
+volatile std::sig_atomic_t g_resizePending = 0;
+
+void handleResizeSignal(int) {
+    g_resizePending = 1;
+}
 
 void getTerminalSize(int& rows, int& cols) {
     struct winsize ws;
@@ -194,4 +200,20 @@ void disableRawMode() {
 
 void clearScreen() {
     std::cout << "\033[2J\033[H";
+}
+
+void installResizeHandler() {
+    struct sigaction sa {};
+    sa.sa_handler = handleResizeSignal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;  // no SA_RESTART, so blocking reads get interrupted
+    sigaction(SIGWINCH, &sa, nullptr);
+}
+
+bool terminalResizePending() {
+    if (g_resizePending) {
+        g_resizePending = 0;
+        return true;
+    }
+    return false;
 }

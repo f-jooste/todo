@@ -14,3 +14,5 @@ void exitFullScreenMode();
 void enableRawMode();
 void disableRawMode();
 void clearScreen();
+void installResizeHandler();
+bool terminalResizePending();

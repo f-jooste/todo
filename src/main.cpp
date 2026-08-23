@@ -23,6 +23,7 @@ int main() {
 
     enterFullScreenMode();
     enableRawMode();
+    installResizeHandler();
     runTodoApp(todosFilePath, historyFilePath);
     disableRawMode();
     exitFullScreenMode();
