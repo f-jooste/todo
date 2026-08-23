@@ -85,7 +85,13 @@ std::string extractStringField(const std::string& object, const std::string& key
     for (size_t i = valueStart; i < object.size(); ++i) {
         char c = object[i];
         if (c == '\\' && i + 1 < object.size()) {
-            value += object[i + 1];
+            char next = object[i + 1];
+            switch (next) {
+                case 'n': value += '\n'; break;
+                case 'r': value += '\r'; break;
+                case 't': value += '\t'; break;
+                default: value += next;
+            }
             i++;
         } else if (c == '"') {
             break;
@@ -174,10 +180,14 @@ std::string extractArrayFieldText(const std::string& object, const std::string& 
 std::string escapeString(const std::string& value) {
     std::string escaped;
     for (char c : value) {
-        if (c == '"' || c == '\\') {
-            escaped += '\\';
+        switch (c) {
+            case '"': escaped += "\\\""; break;
+            case '\\': escaped += "\\\\"; break;
+            case '\n': escaped += "\\n"; break;
+            case '\r': escaped += "\\r"; break;
+            case '\t': escaped += "\\t"; break;
+            default: escaped += c;
         }
-        escaped += c;
     }
     return escaped;
 }

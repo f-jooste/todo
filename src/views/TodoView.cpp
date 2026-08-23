@@ -40,6 +40,21 @@ struct DetailLayout {
 constexpr int kTitleFieldRow = 1;
 constexpr int kNotesFieldRow = 4;
 
+std::vector<std::string> splitLines(const std::string& text) {
+    std::vector<std::string> lines;
+    std::string current;
+    for (char c : text) {
+        if (c == '\n') {
+            lines.push_back(current);
+            current.clear();
+        } else {
+            current += c;
+        }
+    }
+    lines.push_back(current);
+    return lines;
+}
+
 DetailLayout computeDetailLayout() {
     DetailLayout layout;
     getTerminalSize(layout.rows, layout.cols);
@@ -91,7 +106,9 @@ without making any change.
 .TP
 .B a
 Edit the selected task's notes in place, the same way as
-.BR i .
+.BR i ,
+except Shift+Enter inserts a newline instead of saving, so notes can span
+multiple lines.
 Opens the detail pane first if it isn't already open. Press Escape to
 cancel without making any change.
 .TP
@@ -172,7 +189,13 @@ void displayTodoDetail(const std::vector<Todo>& todos, int selectedIndex, const 
     rightLines.push_back("\033[1m\033[4m" + detail.title + "\033[0m");
     rightLines.push_back("");
     rightLines.push_back("Notes:");
-    rightLines.push_back(detail.notes.empty() ? "(none)" : detail.notes);
+    if (detail.notes.empty()) {
+        rightLines.push_back("(none)");
+    } else {
+        for (const std::string& line : splitLines(detail.notes)) {
+            rightLines.push_back(line);
+        }
+    }
 
     int contentRows = rows - 1;  // leave the last row for the help hint
     for (int row = 0; row < contentRows; ++row) {
@@ -187,12 +210,36 @@ void displayTodoDetail(const std::vector<Todo>& todos, int selectedIndex, const 
     std::cout << std::flush;
 }
 
+// Redraws a detail-pane field and positions the cursor. The title field is
+// always a single line; the notes field can span multiple lines (inserted
+// via Shift+Enter), so every row it could occupy is repainted each call to
+// clear out lines left behind when the text gets shorter.
 void redrawDetailField(bool isTitleField, const std::string& text, int cursorPos) {
     DetailLayout layout = computeDetailLayout();
-    int row = isTitleField ? kTitleFieldRow : kNotesFieldRow;
+    int startRow = isTitleField ? kTitleFieldRow : kNotesFieldRow;
+    int lastRow = isTitleField ? kTitleFieldRow : (layout.rows - 1);
 
-    std::cout << "\033[" << row << ";" << layout.rightCol << "H\033[K" << text;
-    std::cout << "\033[" << row << ";" << (layout.rightCol + cursorPos) << "H" << std::flush;
+    std::vector<std::string> lines = splitLines(text);
+    for (int row = startRow; row <= lastRow; ++row) {
+        size_t idx = static_cast<size_t>(row - startRow);
+        std::string lineText = idx < lines.size() ? lines[idx] : "";
+        std::cout << "\033[" << row << ";" << layout.rightCol << "H\033[K" << lineText;
+    }
+
+    int cursorRow = startRow;
+    int cursorCol = layout.rightCol;
+    int remaining = cursorPos;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        int lineLen = static_cast<int>(lines[i].size());
+        if (remaining <= lineLen) {
+            cursorRow = startRow + static_cast<int>(i);
+            cursorCol = layout.rightCol + remaining;
+            break;
+        }
+        remaining -= lineLen + 1;  // +1 for the newline separator
+    }
+
+    std::cout << "\033[" << cursorRow << ";" << cursorCol << "H" << std::flush;
 }
 
 void showHelp() {
@@ -226,9 +273,17 @@ void enableRawMode() {
     struct termios raw = originalTermios;
     raw.c_lflag &= ~(ECHO | ICANON);
     tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw);
+
+    // Ask the terminal to report Shift with Enter (and other keys) as a
+    // distinct escape sequence instead of the plain \r every terminal sends
+    // by default. Kitty's protocol (query-able, so harmless if unsupported)
+    // and xterm's modifyOtherKeys are both requested since support is split
+    // across terminal emulators; unsupported terminals just ignore these.
+    std::cout << "\033[>1u" << "\033[>4;2m" << std::flush;
 }
 
 void disableRawMode() {
+    std::cout << "\033[<u" << "\033[>4;0m" << std::flush;
     tcsetattr(STDIN_FILENO, TCSAFLUSH, &originalTermios);
 }
 

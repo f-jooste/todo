@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <optional>
 #include <poll.h>
 #include <unistd.h>
+#include <vector>
 
 #include "../models/Todo.h"
 #include "../models/TodoStore.h"
@@ -48,15 +50,43 @@ bool tryReadWithTimeout(char& outC, int timeoutMs) {
     return read(STDIN_FILENO, &outC, 1) == 1;
 }
 
-enum class EditKey { Char, Left, Right, Home, End, Backspace, Delete, Enter, Escape, Resized, Eof, Ignore };
+enum class EditKey { Char, Left, Right, Home, End, Backspace, Delete, Enter, ShiftEnter, Escape, Resized, Eof, Ignore };
 
 struct EditKeyEvent {
     EditKey type;
     char ch = 0;
 };
 
+// Splits a CSI sequence's numeric parameter block ("1;5", "27;2;13") on ';'.
+std::vector<std::string> splitCsiParams(const std::string& params) {
+    std::vector<std::string> parts;
+    std::string current;
+    for (char c : params) {
+        if (c == ';') {
+            parts.push_back(current);
+            current.clear();
+        } else {
+            current += c;
+        }
+    }
+    parts.push_back(current);
+    return parts;
+}
+
+// A CSI modifier parameter encodes the pressed modifiers as (1 + bitmask),
+// with the Shift bit as the lowest bit, so a plain Shift is "2".
+bool hasShiftModifier(const std::string& modifierParam) {
+    if (modifierParam.empty()) {
+        return false;
+    }
+    int mod = std::atoi(modifierParam.c_str());
+    return ((mod - 1) & 1) != 0;
+}
+
 // Reads one logical key for the in-pane field editor, decoding ANSI CSI escape
-// sequences (arrows, Home/End, Delete) in addition to plain characters.
+// sequences (arrows, Home/End, Delete, and Shift+Enter as reported by
+// terminals that support Kitty's keyboard protocol or xterm's
+// modifyOtherKeys) in addition to plain characters.
 EditKeyEvent readEditKey() {
     char c = 0;
     KeyReadResult result = readKeyInterruptible(c);
@@ -72,24 +102,47 @@ EditKeyEvent readEditKey() {
         if (!tryReadWithTimeout(c2, 50) || c2 != '[') {
             return {EditKey::Escape};
         }
-        char c3 = 0;
-        if (!tryReadWithTimeout(c3, 50)) {
+        std::string params;
+        char cn = 0;
+        if (!tryReadWithTimeout(cn, 50)) {
             return {EditKey::Escape};
         }
-        if (c3 == 'C') return {EditKey::Right};
-        if (c3 == 'D') return {EditKey::Left};
-        if (c3 == 'H') return {EditKey::Home};
-        if (c3 == 'F') return {EditKey::End};
-        if (c3 >= '0' && c3 <= '9') {
-            std::string num(1, c3);
-            char cn = 0;
-            while (tryReadWithTimeout(cn, 50) && cn != '~') {
-                num += cn;
+        while ((cn >= '0' && cn <= '9') || cn == ';') {
+            params += cn;
+            if (!tryReadWithTimeout(cn, 50)) {
+                return {EditKey::Ignore};
             }
-            if (num == "1") return {EditKey::Home};
-            if (num == "3") return {EditKey::Delete};
-            if (num == "4") return {EditKey::End};
         }
+        char finalByte = cn;
+
+        if (finalByte == 'C') return {EditKey::Right};
+        if (finalByte == 'D') return {EditKey::Left};
+        if (finalByte == 'H') return {EditKey::Home};
+        if (finalByte == 'F') return {EditKey::End};
+
+        if (finalByte == '~') {
+            std::vector<std::string> parts = splitCsiParams(params);
+            if (parts[0] == "1") return {EditKey::Home};
+            if (parts[0] == "3") return {EditKey::Delete};
+            if (parts[0] == "4") return {EditKey::End};
+            // xterm modifyOtherKeys reports Enter as "27;<modifier>;13~".
+            if (parts[0] == "27" && parts.size() >= 3 && parts[2] == "13") {
+                return hasShiftModifier(parts[1]) ? EditKeyEvent{EditKey::ShiftEnter}
+                                                   : EditKeyEvent{EditKey::Enter};
+            }
+            return {EditKey::Ignore};
+        }
+
+        if (finalByte == 'u') {
+            // Kitty keyboard protocol reports Enter as "13;<modifier>u".
+            std::vector<std::string> parts = splitCsiParams(params);
+            if (parts[0] == "13") {
+                bool shift = parts.size() >= 2 && hasShiftModifier(parts[1]);
+                return shift ? EditKeyEvent{EditKey::ShiftEnter} : EditKeyEvent{EditKey::Enter};
+            }
+            return {EditKey::Ignore};
+        }
+
         return {EditKey::Ignore};
     }
     if (c == '\n' || c == '\r') {
@@ -118,6 +171,15 @@ std::optional<std::string> readFieldWithCursor(bool isTitleField, const std::str
                 return std::nullopt;
             case EditKey::Enter:
                 return input;
+            case EditKey::ShiftEnter:
+                // Titles are single-line; only the notes field accepts a
+                // literal newline, so a normal editor's Shift+Enter works.
+                if (!isTitleField) {
+                    input.insert(static_cast<size_t>(cursorPos), 1, '\n');
+                    ++cursorPos;
+                    redrawDetailField(isTitleField, input, cursorPos);
+                }
+                break;
             case EditKey::Resized:
                 renderBackground();
                 redrawDetailField(isTitleField, input, cursorPos);
